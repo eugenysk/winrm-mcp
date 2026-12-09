@@ -51,19 +51,42 @@
 
 Старайтесь в целях безопасности не использовать `allowed_hosts: ["*"]`. Чем уже шаблоны, тем лучше. Например, `srv-sql-*.mydomain.local` предпочтительнее `*.mydomain.local`.
 
+
 ## Установка
+
+### 1. Установка системных зависимостей
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip
-cd ~/winrm-mcp
+sudo apt install -y git python3 python3-venv python3-pip
+```
+
+### 2. Клонирование репозитория
+
+```bash
+cd ~
+git clone https://github.com/eugenysk/winrm-mcp.git
+cd winrm-mcp
+```
+
+### 3. Создание виртуального окружения Python
+
+```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
+```
+
+### 4. Настройка WinRM MCP
+
+```bash
 cp servers.example.json servers.json
 chmod 600 servers.json
 nano servers.json
 ```
+
+Отредактируйте `servers.json` в соответствии с вашей инфраструктурой. Описание параметров приведено в разделе [Конфигурация](#конфигурация).
+
 
 ## Запуск
 
