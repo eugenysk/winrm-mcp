@@ -1,0 +1,9 @@
+{
+  "dns_suffix": "mydomain.local",
+  "defaults": {
+    "scheme": "http",
+    "transport": "ntlm"
+  },
+  "allowed_hosts": ["*.mydomain.local"],
+  "blocked_hosts": []
+}
