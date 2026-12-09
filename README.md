@@ -55,21 +55,42 @@ Configuration parameters:
 
 For security reasons, avoid using `allowed_hosts: ["*"]` where possible. More restrictive patterns are preferable. For example, `srv-sql-*.mydomain.local` is better than `*.mydomain.local`.
 
+
 ## Installation
+
+### 1. Install system dependencies
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip
+sudo apt install -y git python3 python3-venv python3-pip
+```
 
-cd ~/winrm-mcp
+### 2. Clone the repository
+
+```bash
+cd ~
+git clone https://github.com/eugenysk/winrm-mcp.git
+cd winrm-mcp
+```
+
+### 3. Set up Python environment
+
+```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
+```
 
+### 4. Configure WinRM MCP
+
+```bash
 cp servers.example.json servers.json
 chmod 600 servers.json
 nano servers.json
 ```
+
+Edit `servers.json` according to your environment. See the [Configuration](#configuration) section for details.
+
 
 ## Running
 
