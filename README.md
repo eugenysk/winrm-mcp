@@ -55,42 +55,21 @@ Configuration parameters:
 
 For security reasons, avoid using `allowed_hosts: ["*"]` where possible. More restrictive patterns are preferable. For example, `srv-sql-*.mydomain.local` is better than `*.mydomain.local`.
 
-
 ## Installation
-
-### 1. Install system dependencies
 
 ```bash
 sudo apt update
-sudo apt install -y git python3 python3-venv python3-pip
-```
+sudo apt install -y python3 python3-venv python3-pip
 
-### 2. Clone the repository
-
-```bash
-cd ~
-git clone https://github.com/eugenysk/winrm-mcp.git
-cd winrm-mcp
-```
-
-### 3. Set up Python environment
-
-```bash
+cd ~/winrm-mcp
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
-```
 
-### 4. Configure WinRM MCP
-
-```bash
 cp servers.example.json servers.json
 chmod 600 servers.json
 nano servers.json
 ```
-
-Edit `servers.json` according to your environment. See the [Configuration](#configuration) section for details.
-
 
 ## Running
 
@@ -111,6 +90,50 @@ If the password is specified in `servers.json`, it is stored there in plain text
 By default, MCP listens only on `127.0.0.1:8765`.
 
 Endpoint: `http://127.0.0.1:8765/mcp`
+
+### Running in the Background
+
+To start the MCP server in the background, run:
+
+```bash
+./start.sh --daemon
+```
+
+The server will prompt for domain credentials if they are not configured in `servers.json`. After credentials are entered, the process automatically detaches and continues running in the background, returning control to the terminal.
+
+If credentials are configured in `servers.json`, no additional prompts are displayed.
+
+**Server management:**
+
+Stop the server:
+
+```bash
+./start.sh --down
+```
+
+View logs in real time:
+
+```bash
+tail -f winrm-mcp.log
+```
+
+Check the running process:
+
+```bash
+ps -fp "$(cat winrm-mcp.pid)"
+```
+
+Runtime files are stored directly in the project directory:
+- `winrm-mcp.pid` — background process PID.
+- `winrm-mcp.log` — server log.
+- `winrm-mcp.lock` — lock file preventing multiple instances.
+
+Starting a second MCP instance is not allowed. Stop the currently running instance before starting another one.
+
+To stop a foreground process, use `Ctrl+C`.
+
+In background mode, credentials remain in process memory until the server is stopped.
+
 
 ## Codex CLI
 

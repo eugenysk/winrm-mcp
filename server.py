@@ -9,9 +9,12 @@ import getpass
 import ipaddress
 import json
 import logging
+import os
 import re
+import signal
 import sys
 import time
+import fcntl
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +40,195 @@ class Credentials:
 CREDENTIALS: Credentials | None = None
 CONFIG: dict[str, Any] = {}
 CONFIG_PATH = Path("servers.json")
+INSTANCE_LOCK = None
+
+
+def runtime_paths() -> tuple[Path, Path]:
+    """Return daemon PID and log paths inside the MCP project directory."""
+    project_dir = Path(__file__).resolve().parent
+    return project_dir / "winrm-mcp.pid", project_dir / "winrm-mcp.log"
+
+
+def acquire_instance_lock(lock_file: Path) -> None:
+    """Prevent multiple WinRM MCP instances using an exclusive file lock."""
+    global INSTANCE_LOCK
+
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    lock_handle = lock_file.open("a+")
+
+    try:
+        fcntl.flock(
+            lock_handle.fileno(),
+            fcntl.LOCK_EX | fcntl.LOCK_NB
+        )
+        os.fchmod(lock_handle.fileno(), 0o600)
+    except BlockingIOError:
+        lock_handle.close()
+        raise RuntimeError(
+            "WinRM MCP is already running. Stop a foreground instance with Ctrl+C, or use ./start.sh --down for a daemon."
+        )
+    except Exception:
+        lock_handle.close()
+        raise
+
+    INSTANCE_LOCK = lock_handle
+
+
+def proc_start_time(pid: int) -> int | None:
+    """Read Linux /proc start time (clock ticks) to protect against stale/reused PIDs."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        fields = stat[stat.rfind(")") + 2:].split()
+        return int(fields[19])  # Field 22 in /proc/<pid>/stat.
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def read_pid_record(pid_file: Path) -> dict[str, int] | None:
+    try:
+        data = json.loads(pid_file.read_text(encoding="utf-8"))
+        return {"pid": int(data["pid"]), "start_time": int(data["start_time"])}
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def process_matches(pid: int, start_time: int) -> bool:
+    return proc_start_time(pid) == start_time
+
+
+def remove_pid_record(pid_file: Path, pid: int, start_time: int) -> None:
+    record = read_pid_record(pid_file)
+    if record == {"pid": pid, "start_time": start_time}:
+        try:
+            pid_file.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def write_pid_record(pid_file: Path) -> int:
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    start_time = proc_start_time(os.getpid())
+    if start_time is None:
+        raise RuntimeError("Unable to determine daemon process start time.")
+
+    temp_file = pid_file.with_name(pid_file.name + ".tmp")
+    temp_file.write_text(
+        json.dumps({"pid": os.getpid(), "start_time": start_time}) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(temp_file, 0o600)
+    os.replace(temp_file, pid_file)
+    return start_time
+
+
+def daemonize(log_file: Path, pid_file: Path) -> tuple[bool, int]:
+    """Detach after credentials have been collected. Return (is_child, daemon_pid)."""
+    if os.name != "posix" or not hasattr(os, "fork"):
+        raise RuntimeError("--daemon is supported only on Linux/WSL2.")
+
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+
+    read_fd, write_fd = os.pipe()
+    child_pid = os.fork()
+
+    if child_pid > 0:
+        os.close(write_fd)
+        try:
+            status = os.read(read_fd, 4096).decode("utf-8", errors="replace")
+        finally:
+            os.close(read_fd)
+
+        if not status.startswith("READY"):
+            raise RuntimeError(status or "Daemon failed to initialize.")
+        return False, child_pid
+
+    os.close(read_fd)
+    try:
+        os.setsid()
+        os.umask(0o077)
+
+        log_fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.chmod(log_file, 0o600)
+        null_fd = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null_fd, 0)
+        os.dup2(log_fd, 1)
+        os.dup2(log_fd, 2)
+
+        if null_fd > 2:
+            os.close(null_fd)
+        if log_fd > 2:
+            os.close(log_fd)
+
+        write_pid_record(pid_file)
+        os.write(write_fd, b"READY")
+    except Exception as exc:
+        try:
+            os.write(write_fd, f"ERROR: {type(exc).__name__}: {exc}".encode("utf-8"))
+        except OSError:
+            pass
+        os._exit(1)
+    finally:
+        os.close(write_fd)
+
+    return True, os.getpid()
+
+
+def stop_daemon(pid_file: Path) -> int:
+    """Gracefully stop the daemon recorded in the PID file."""
+    record = read_pid_record(pid_file)
+    if record is None:
+        if pid_file.exists():
+            print(f"[ERROR] Invalid PID file: {pid_file}", file=sys.stderr)
+            return 1
+        print("[INFO] WinRM MCP is not running.")
+        return 0
+
+    pid = record["pid"]
+    start_time = record["start_time"]
+
+    if not process_matches(pid, start_time):
+        remove_pid_record(pid_file, pid, start_time)
+        print("[INFO] Stale PID file removed; WinRM MCP is not running.")
+        return 0
+
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        remove_pid_record(pid_file, pid, start_time)
+        print("[INFO] WinRM MCP is not running.")
+        return 0
+    except PermissionError:
+        print(f"[ERROR] Permission denied while stopping PID {pid}.", file=sys.stderr)
+        return 1
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if not process_matches(pid, start_time):
+            remove_pid_record(pid_file, pid, start_time)
+            print(f"[OK] WinRM MCP stopped (PID {pid}).")
+            return 0
+        time.sleep(0.25)
+
+    print(
+        f"[ERROR] PID {pid} did not stop within 15 seconds. "
+        "Check the daemon log before taking further action.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def daemon_already_running(pid_file: Path) -> bool:
+    record = read_pid_record(pid_file)
+    if record and process_matches(record["pid"], record["start_time"]):
+        print(f"[ERROR] WinRM MCP is already running (PID {record['pid']}).", file=sys.stderr)
+        print("Use ./start.sh --down to stop it first.", file=sys.stderr)
+        return True
+    if pid_file.exists() and record is not None:
+        remove_pid_record(pid_file, record["pid"], record["start_time"])
+    elif pid_file.exists() and record is None:
+        print(f"[ERROR] Invalid PID file: {pid_file}", file=sys.stderr)
+        return True
+    return False
 
 
 def _normalise_pattern(pattern: str, dns_suffix: str) -> str:
@@ -310,7 +502,23 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("servers.json"))
     parser.add_argument("--host", default=MCP_HOST, help="HTTP bind address (default: 127.0.0.1).")
     parser.add_argument("--port", type=int, default=MCP_PORT, help="HTTP port (default: 8765).")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--daemon", action="store_true", help="Prompt for credentials, then run in the background.")
+    mode.add_argument("--down", action="store_true", help="Gracefully stop the background MCP server.")
     args = parser.parse_args()
+
+    pid_file, log_file = runtime_paths()
+    if args.down:
+        return stop_daemon(pid_file)
+
+    try:
+        acquire_instance_lock(pid_file.with_suffix(".lock"))
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    if args.daemon and daemon_already_running(pid_file):
+        return 1
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     CONFIG_PATH = args.config
@@ -352,9 +560,32 @@ def main() -> int:
     password = None
     configured_credentials = None
 
-    print("[OK] Credentials loaded into process memory.", file=sys.stderr)
-    print(f"[OK] MCP endpoint: http://{args.host}:{args.port}/mcp", file=sys.stderr)
-    print("[INFO] Press Ctrl+C to stop and discard credentials.", file=sys.stderr)
+    daemon_mode = False
+    daemon_start_time = None
+
+    if args.daemon:
+        try:
+            is_child, daemon_pid = daemonize(log_file, pid_file)
+        except Exception as exc:
+            LOG.error("Unable to start daemon: %s", exc)
+            return 1
+
+        if not is_child:
+            print(f"[OK] WinRM MCP started in background (PID {daemon_pid}).")
+            print(f"[INFO] Log file: {log_file}")
+            print("[INFO] Stop with: ./start.sh --down")
+            return 0
+
+        daemon_mode = True
+        daemon_start_time = proc_start_time(os.getpid())
+        print("[OK] Credentials loaded into process memory.", file=sys.stderr)
+        print(f"[OK] MCP endpoint: http://{args.host}:{args.port}/mcp", file=sys.stderr)
+        print(f"[INFO] Running in background. PID: {os.getpid()}", file=sys.stderr)
+        print(f"[INFO] Log file: {log_file}", file=sys.stderr)
+    else:
+        print("[OK] Credentials loaded into process memory.", file=sys.stderr)
+        print(f"[OK] MCP endpoint: http://{args.host}:{args.port}/mcp", file=sys.stderr)
+        print("[INFO] Press Ctrl+C to stop and discard credentials.", file=sys.stderr)
 
     try:
         mcp.run(transport="streamable-http", host=args.host, port=args.port, streamable_http_path="/mcp")
@@ -365,9 +596,10 @@ def main() -> int:
             CREDENTIALS.password = ""
             CREDENTIALS.username = ""
         CREDENTIALS = None
+        if daemon_mode and daemon_start_time is not None:
+            remove_pid_record(pid_file, os.getpid(), daemon_start_time)
         print("[INFO] Credentials references cleared. Server stopped.", file=sys.stderr)
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -51,42 +51,19 @@
 
 Старайтесь в целях безопасности не использовать `allowed_hosts: ["*"]`. Чем уже шаблоны, тем лучше. Например, `srv-sql-*.mydomain.local` предпочтительнее `*.mydomain.local`.
 
-
 ## Установка
-
-### 1. Установка системных зависимостей
 
 ```bash
 sudo apt update
-sudo apt install -y git python3 python3-venv python3-pip
-```
-
-### 2. Клонирование репозитория
-
-```bash
-cd ~
-git clone https://github.com/eugenysk/winrm-mcp.git
-cd winrm-mcp
-```
-
-### 3. Создание виртуального окружения Python
-
-```bash
+sudo apt install -y python3 python3-venv python3-pip
+cd ~/winrm-mcp
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
-```
-
-### 4. Настройка WinRM MCP
-
-```bash
 cp servers.example.json servers.json
 chmod 600 servers.json
 nano servers.json
 ```
-
-Отредактируйте `servers.json` в соответствии с вашей инфраструктурой. Описание параметров приведено в разделе [Конфигурация](#конфигурация).
-
 
 ## Запуск
 
@@ -103,6 +80,50 @@ nano servers.json
 Если пароль указан в `servers.json`, он хранится там в открытом виде.
 
 По умолчанию MCP слушает только `127.0.0.1:8765`, endpoint: `http://127.0.0.1:8765/mcp`.
+
+### Запуск в фоновом режиме
+
+Для запуска MCP-сервера в фоне используйте:
+
+```bash
+./start.sh --daemon
+```
+
+При необходимости сервер запросит доменную учётную запись и пароль. После ввода credentials процесс автоматически перейдёт в фоновый режим, а терминал освободится.
+
+Если credentials указаны в `servers.json`, дополнительных запросов не будет.
+
+**Управление сервером:**
+
+Остановка:
+
+```bash
+./start.sh --down
+```
+
+Просмотр логов в реальном времени:
+
+```bash
+tail -f winrm-mcp.log
+```
+
+Проверка процесса:
+
+```bash
+ps -fp "$(cat winrm-mcp.pid)"
+```
+
+Файлы управления располагаются непосредственно в каталоге проекта:
+- `winrm-mcp.pid` — PID фонового процесса.
+- `winrm-mcp.log` — журнал работы сервера.
+- `winrm-mcp.lock` — файл блокировки от повторного запуска.
+
+Повторный запуск второго экземпляра MCP запрещён. Для запуска новой копии сначала остановите работающий экземпляр.
+
+Для остановки foreground-процесса используйте `Ctrl+C`.
+
+В фоновом режиме credentials остаются в памяти процесса до его остановки.
+
 
 ## Codex CLI
 
