@@ -1,7 +1,8 @@
 __pycache__/
 *.py[cod]
 .venv/
-servers.json
+_*/
+config.json
 *.log
 *.pid
 winrm-mcp.lock

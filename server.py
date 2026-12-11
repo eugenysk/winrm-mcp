@@ -39,13 +39,14 @@ class Credentials:
 
 CREDENTIALS: Credentials | None = None
 CONFIG: dict[str, Any] = {}
-CONFIG_PATH = Path("servers.json")
+CONFIG_PATH = Path("config.json")
 INSTANCE_LOCK = None
 
 
 def runtime_paths() -> tuple[Path, Path]:
     """Return daemon PID and log paths inside the MCP project directory."""
-    project_dir = Path(__file__).resolve().parent
+    # project_dir = Path(__file__).resolve().parent   # origianal location to the script (ignore symlink)
+    project_dir = Path(__file__).absolute().parent   # if symlink, use symlink location
     return project_dir / "winrm-mcp.pid", project_dir / "winrm-mcp.log"
 
 
@@ -250,7 +251,7 @@ def load_config(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise RuntimeError(f"Config not found: {path}. Copy servers.example.json to servers.json.") from exc
+        raise RuntimeError(f"Config not found: {path}. Copy config.example.json to config.json.") from exc
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Invalid JSON in {path}: {exc}") from exc
 
@@ -499,9 +500,9 @@ def main() -> int:
     global CREDENTIALS, CONFIG, CONFIG_PATH
 
     parser = argparse.ArgumentParser(description="Local MCP server for allow-listed Windows WinRM administration.")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("servers.json"))
-    parser.add_argument("--host", default=MCP_HOST, help="HTTP bind address (default: 127.0.0.1).")
-    parser.add_argument("--port", type=int, default=MCP_PORT, help="HTTP port (default: 8765).")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.json"))
+    parser.add_argument("--host", default=None, help="HTTP bind address.")
+    parser.add_argument("--port", type=int, default=None, help="HTTP port.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--daemon", action="store_true", help="Prompt for credentials, then run in the background.")
     mode.add_argument("--down", action="store_true", help="Gracefully stop the background MCP server.")
@@ -524,6 +525,17 @@ def main() -> int:
     CONFIG_PATH = args.config
     try:
         CONFIG = load_config(CONFIG_PATH)
+        mcp_config = json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("mcp", {})
+
+        if args.host is None:
+            args.host = mcp_config.get("host", MCP_HOST)
+
+        if args.port is None:
+            args.port = int(mcp_config.get("port", MCP_PORT))
+
+        if not 1 <= args.port <= 65535:
+            raise ValueError("MCP port must be between 1 and 65535.")
+
     except Exception as exc:
         LOG.error("%s", exc)
         return 2
@@ -541,6 +553,7 @@ def main() -> int:
         username = input("Domain username (DOMAIN\\user): ").strip()
     else:
         print("[INFO] Username loaded from config.", file=sys.stderr)
+        print(f"       Username: {username}", file=sys.stderr)
 
     if not username:
         print("Username is required.", file=sys.stderr)

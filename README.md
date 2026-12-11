@@ -24,6 +24,10 @@ Example `servers.json`:
 
 ```json
 {
+  "mcp": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
   "dns_suffix": "mydomain.local",
   "defaults": {
     "scheme": "https",
@@ -45,13 +49,14 @@ Example `servers.json`:
 
 Configuration parameters:
 
+- `mcp`: mcp server listening (IP and Port). Default: 127.0.0.1:8755
 - `dns_suffix`: automatically appended to short hostnames. For example, `srv-sql-01` becomes `srv-sql-01.mydomain.local`.
 - `allowed_hosts`: required list of permitted hostnames or glob patterns. Examples: `myserver.mydomain.local`, `myserver*`, `*`.
 - `blocked_hosts`: optional list of explicitly denied hostname patterns. Deny rules take precedence over allow rules.
 - `defaults`: common WinRM connection settings. HTTPS uses port 5986 by default, while HTTP uses port 5985. TLS certificate validation is enabled for HTTPS.
-- `ca_trust_path`: optional path to an internal CA PEM bundle. Set to `null` if the CA is already installed in the system trust store.
-- `username`: domain username. If omitted, the username is requested at startup.
-- `password`: password (**stored in plain text if configured**). If omitted, the password is requested at startup.
+    `ca_trust_path`: optional path to an internal CA PEM bundle. Set to `null` if the CA is already installed in the system trust store.
+    `username`: domain username. If omitted, the username is requested at startup.
+    `password`: password (**stored in plain text if configured**). If omitted, the password is requested at startup.
 
 For security reasons, avoid using `allowed_hosts: ["*"]` where possible. More restrictive patterns are preferable. For example, `srv-sql-*.mydomain.local` is better than `*.mydomain.local`.
 
@@ -176,3 +181,8 @@ If `dns_suffix` is configured, short hostnames are automatically expanded. Fully
 - `run_powershell` executes arbitrary PowerShell commands using the permissions of the configured domain account. Use a dedicated account with the minimum required privileges and JEA where possible.
 - Since Codex/Cursor run with root access, they can technically read the MCP process memory. Keeping credentials in RAM prevents accidental exposure in prompts but does not isolate secrets from root or a compromised agent.
 - When the process stops, references to credentials are cleared on a best-effort basis. Python does not guarantee the physical zeroization of all copies of immutable strings.
+
+## WinRM access test
+
+run in powershell from client-pc:
+`Enter-PSSession -ComputerName server.domain.local -Credential (Get-Credential) -Authentication Negotiate`
